@@ -74,3 +74,6 @@ Cek cepat setelah deploy:
 2. Berapa akun yang mau ditampung?
 3. Sudah punya akun Cloudflare? Kalau belum, saya bisa pandu buatnya,
    atau deploy-kan setelah kamu login wrangler.
+
+
+Deploy otomatis: Worker muse-accounts-hub terhubung ke repo ini lewat Cloudflare Workers Builds (branch main).
