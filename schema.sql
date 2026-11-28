@@ -37,8 +37,16 @@ CREATE TABLE IF NOT EXISTS items (
   source TEXT NOT NULL DEFAULT '',
   result TEXT NOT NULL DEFAULT '',
   stage TEXT NOT NULL DEFAULT 'riset', -- 'riset' | 'bikin' | 'upload' | 'selesai'
+  file_name TEXT NOT NULL DEFAULT '',
+  file_size INTEGER NOT NULL DEFAULT 0,
+  file_key TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_items_stage ON items(stage, updated_at);
+
+-- Migrasi untuk database yang sudah ada (jalankan sekali di D1 Console):
+-- ALTER TABLE items ADD COLUMN file_name TEXT NOT NULL DEFAULT '';
+-- ALTER TABLE items ADD COLUMN file_size INTEGER NOT NULL DEFAULT 0;
+-- ALTER TABLE items ADD COLUMN file_key TEXT NOT NULL DEFAULT '';

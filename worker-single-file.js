@@ -86,6 +86,10 @@ function render(){
       \${it.brief?\`<div class="lbl">Brief</div><p>\${esc(it.brief)}</p>\`:''}
       \${it.source?\`<div class="lbl">Sumber</div><p class="src">\${esc(it.source)}</p>\`:''}
       \${it.result?\`<div class="lbl">Hasil</div><p class="res">\${esc(it.result)}</p>\`:''}
+      \${it.has_file?\`<div class="lbl">File konten</div><p>📥 \${esc(it.file_name||'file')} (\${(it.file_size/1048576).toFixed(1)} MB)</p><div><a href="/api/items/\${it.id}/file"><button class="green">Download file</button></a></div>\`:''}
+      <div class="lbl">Upload file konten</div>
+      <input type="file" id="file-\${it.id}">
+      <div><button class="ghost" onclick="uploadFile('\${it.id}')">Upload file ini</button></div>
       <textarea id="res-\${it.id}" rows="2" placeholder="Tulis hasil / link hasil jadi di sini…">\${esc(it.result||'')}</textarea>
       <div><button class="green" onclick="saveResult('\${it.id}')">Simpan hasil</button></div>
       <div>\${PREV[it.stage]?\`<button class="ghost" onclick="move('\${it.id}','\${PREV[it.stage]}')">← Kembali</button>\`:''}
@@ -96,6 +100,14 @@ function render(){
 }
 window.move=async(id,stage)=>{ await fetch(\`/api/items/\${id}\`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({stage})}); await load(); };
 window.del=async(id)=>{ if(!confirm('Hapus item ini dari papan?')) return; await fetch(\`/api/items/\${id}\`,{method:'DELETE'}); await load(); };
+window.uploadFile=async(id)=>{
+  const input=document.getElementById('file-'+id);
+  if(!input.files || !input.files[0]) return alert('Pilih dulu file yang mau diunggah.');
+  const fd=new FormData(); fd.append('file', input.files[0]);
+  const r=await fetch(\`/api/items/\${id}/upload\`,{method:'POST',body:fd});
+  const j=await r.json(); if(!r.ok) return alert(j.error||'Upload gagal');
+  await load(); alert('File terunggah: '+j.file_name);
+};
 window.saveResult=async(id)=>{
   const v=document.getElementById('res-'+id).value.trim();
   await fetch(\`/api/items/\${id}\`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({result:v})});
@@ -138,9 +150,43 @@ async function handleApi(request, env) {
   // GET /api/items
   if (parts[1] === "items" && parts.length === 2 && method === "GET") {
     const { results } = await env.DB.prepare(
-      "SELECT id, title, brief, source, result, stage, created_at, updated_at FROM items ORDER BY updated_at DESC LIMIT 200"
+      "SELECT id, title, brief, source, result, stage, file_name, file_size, file_key, created_at, updated_at FROM items ORDER BY updated_at DESC LIMIT 200"
     ).all();
-    return json({ items: results || [] });
+    return json({ items: (results || []).map((r) => ({ ...r, has_file: !!r.file_key })) });
+  }
+
+  // POST /api/items/:id/upload — upload file konten (multipart, field "file").
+  // Disimpan di R2 bucket FILES, metadata dicatat di D1. Maks 100 MB.
+  if (parts[1] === "items" && parts.length === 4 && parts[3] === "upload" && method === "POST") {
+    if (!env.FILES) return json({ error: "Penyimpanan file (R2) belum terhubung ke Worker ini." }, 500);
+    const item = await env.DB.prepare("SELECT * FROM items WHERE id = ?").bind(parts[2]).first();
+    if (!item) return json({ error: "Item tidak ditemukan." }, 404);
+    const form = await request.formData().catch(() => null);
+    const file = form && form.get("file");
+    if (!file || typeof file.stream !== "function") return json({ error: "Tidak ada file yang diunggah." }, 400);
+    if (file.size > 100 * 1024 * 1024) return json({ error: "File terlalu besar, maks 100 MB." }, 400);
+    const safeName = (file.name || "file").replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 120) || "file";
+    const key = `items/${parts[2]}/${Date.now()}-${safeName}`;
+    await env.FILES.put(key, file.stream(), {
+      httpMetadata: { contentType: file.type || "application/octet-stream" },
+    });
+    await env.DB.prepare(
+      "UPDATE items SET file_name=?, file_size=?, file_key=?, updated_at=? WHERE id=?"
+    ).bind(safeName, file.size, key, Date.now(), parts[2]).run();
+    return json({ ok: true, file_name: safeName, file_size: file.size });
+  }
+
+  // GET /api/items/:id/file — download file konten (untuk akun Upload: klik, unduh).
+  if (parts[1] === "items" && parts.length === 4 && parts[3] === "file" && method === "GET") {
+    if (!env.FILES) return json({ error: "Penyimpanan file (R2) belum terhubung ke Worker ini." }, 500);
+    const item = await env.DB.prepare("SELECT * FROM items WHERE id = ?").bind(parts[2]).first();
+    if (!item || !item.file_key) return json({ error: "Belum ada file untuk item ini." }, 404);
+    const obj = await env.FILES.get(item.file_key);
+    if (!obj) return json({ error: "File tidak ditemukan di penyimpanan." }, 404);
+    const headers = new Headers();
+    obj.writeHttpMetadata(headers);
+    headers.set("Content-Disposition", `attachment; filename="${(item.file_name || "file").replace(/"/g, "")}"`);
+    return new Response(obj.body, { headers });
   }
 
   // POST /api/items  { title, brief, source }

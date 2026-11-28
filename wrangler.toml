@@ -17,6 +17,13 @@ binding = "DB"
 database_name = "muse-accounts-db"
 database_id = "4f0eeeec-86ad-419a-8c9f-293863620ce3"
 
+# R2 - penyimpanan file konten di wadah (upload video, download oleh akun Upload).
+# Bucket "wadah-files" dibuat di dashboard Cloudflare (R2, gratis 10 GB),
+# lalu diikat ke Worker ini dengan nama variabel FILES.
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "wadah-files"
+
 # Keamanan (WAJIB sebelum dipakai ramai-ramai):
 # 1. Jangan simpan password Meta / Muse di sini. Kolom api_key hanya untuk
 #    API key / token kalau kamu memang punya endpoint API sendiri.
