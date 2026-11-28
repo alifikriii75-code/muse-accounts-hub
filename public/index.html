@@ -66,6 +66,10 @@ function render(){
       ${it.brief?`<div class="lbl">Brief</div><p>${esc(it.brief)}</p>`:''}
       ${it.source?`<div class="lbl">Sumber</div><p class="src">${esc(it.source)}</p>`:''}
       ${it.result?`<div class="lbl">Hasil</div><p class="res">${esc(it.result)}</p>`:''}
+      ${it.has_file?`<div class="lbl">File konten</div><p>📥 ${esc(it.file_name||'file')} (${(it.file_size/1048576).toFixed(1)} MB)</p><div><a href="/api/items/${it.id}/file"><button class="green">Download file</button></a></div>`:''}
+      <div class="lbl">Upload file konten</div>
+      <input type="file" id="file-${it.id}">
+      <div><button class="ghost" onclick="uploadFile('${it.id}')">Upload file ini</button></div>
       <textarea id="res-${it.id}" rows="2" placeholder="Tulis hasil / link hasil jadi di sini…">${esc(it.result||'')}</textarea>
       <div><button class="green" onclick="saveResult('${it.id}')">Simpan hasil</button></div>
       <div>${PREV[it.stage]?`<button class="ghost" onclick="move('${it.id}','${PREV[it.stage]}')">← Kembali</button>`:''}
@@ -76,6 +80,14 @@ function render(){
 }
 window.move=async(id,stage)=>{ await fetch(`/api/items/${id}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({stage})}); await load(); };
 window.del=async(id)=>{ if(!confirm('Hapus item ini dari papan?')) return; await fetch(`/api/items/${id}`,{method:'DELETE'}); await load(); };
+window.uploadFile=async(id)=>{
+  const input=document.getElementById('file-'+id);
+  if(!input.files || !input.files[0]) return alert('Pilih dulu file yang mau diunggah.');
+  const fd=new FormData(); fd.append('file', input.files[0]);
+  const r=await fetch(`/api/items/${id}/upload`,{method:'POST',body:fd});
+  const j=await r.json(); if(!r.ok) return alert(j.error||'Upload gagal');
+  await load(); alert('File terunggah: '+j.file_name);
+};
 window.saveResult=async(id)=>{
   const v=document.getElementById('res-'+id).value.trim();
   await fetch(`/api/items/${id}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({result:v})});
