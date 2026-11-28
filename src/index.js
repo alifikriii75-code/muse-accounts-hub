@@ -113,7 +113,7 @@ async function handleApi(request, env) {
         reply = j.choices?.[0]?.message?.content || "";
       } else if (env.AI) {
         // Jalur B: Workers AI (default).
-        const r = await env.AI.run("@cf/meta/llama-3.1-8b-instruct", {
+        const r = await env.AI.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
           messages: [
             { role: "system", content: `Kamu adalah asisten untuk akun ${acc.name}. Jawab dalam Bahasa Indonesia, singkat dan membantu.` },
             ...history,
