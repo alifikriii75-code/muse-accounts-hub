@@ -1,113 +1,115 @@
 /**
- * Muse Accounts Hub — Cloudflare Worker + D1 + Workers AI
+ * Wadah Konten — Cloudflare Worker + D1 (+ Workers AI untuk draf kasar)
  *
  * Batas jujur:
- * - Ini BUKAN Muse itu sendiri. Muse adalah layanan Meta, tidak ada API
- *   publik resmi untuk login sebagai akun Muse dan chat lewat Worker.
- * - Yang aplikasi ini lakukan:
- *   1. Dashboard untuk banyak profil akun (nama, email, label, catatan).
- *   2. Riwayat chat TERPISAH per akun, disimpan di D1.
- *   3. Chat per akun lewat salah satu dari dua jalur:
- *      a. Kalau akun punya api_endpoint + api_key (endpoint yang
- *         kompatibel OpenAI /chat/completions), Worker meneruskan ke sana.
- *      b. Kalau tidak, pakai Workers AI (Llama) sebagai mesin chatnya.
+ * - Ini BUKAN Muse itu sendiri dan TIDAK login ke akun Muse Meta.
+ *   Muse adalah layanan Meta, tidak ada API publik resmi untuk login
+ *   sebagai akun Muse dan chat lewat Worker.
+ * - Yang aplikasi ini lakukan: satu papan kerja bersama (wadah) untuk
+ *   tiga tahap — Riset -> Bikin Konten -> Upload -> Selesai.
+ *   Akun Riset menulis ide + brief PENDEK, akun Bikin Konten mengambil
+ *   ide itu dan menaruh hasilnya, akun Upload mengambil hasil jadi itu.
+ *   Brief sengaja pendek supaya tahap berikut hemat token: tidak perlu
+ *   membaca seluruh percakapan riset.
+ * - Chat Llama lama (per akun) tetap tersedia lewat /api/accounts/:id/chat
+ *   sebagai draf kasar gratis, tapi BUKAN Muse.
  * - JANGAN isi password Meta/Muse ke kolom api_key.
  */
+
+const STAGES = ["riset", "bikin", "upload", "selesai"];
 
 const HTML = `<!doctype html>
 <html lang="id">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Muse Accounts Hub</title>
+<title>Wadah Konten — Riset, Bikin, Upload</title>
 <style>
 *{box-sizing:border-box} body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0f1220;color:#eef0ff}
-a{color:#9db4ff} .wrap{display:grid;grid-template-columns:300px 1fr;min-height:100vh}
-aside{background:#171a2e;padding:16px;border-right:1px solid #2a2f4d;overflow:auto}
-main{padding:20px;display:flex;flex-direction:column;gap:12px;min-width:0}
-h1{font-size:20px;margin:4px 0 2px} p.muted{color:#aab0d6;font-size:13px;margin:4px 0 14px}
+.wrap{max-width:1100px;margin:0 auto;padding:16px}
+h1{font-size:22px;margin:4px 0 2px} p.muted{color:#aab0d6;font-size:13px;margin:4px 0 14px}
 .card{background:#1b1f38;border:1px solid #2a2f4d;border-radius:12px;padding:12px}
-input,textarea,select{width:100%;padding:9px 10px;margin:6px 0;border-radius:8px;border:1px solid #33395e;background:#12152a;color:#fff}
-button{padding:9px 14px;border:0;border-radius:9px;background:#7c5cff;color:#fff;font-weight:700;cursor:pointer}
-button.ghost{background:#2a2f4d} button.danger{background:#c0392b}
-.acc{display:flex;gap:10px;align-items:center;padding:10px;border-radius:10px;cursor:pointer;border:1px solid transparent}
-.acc.active{background:#232849;border-color:#7c5cff}
-.dot{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-weight:800;color:#fff;flex:none}
-#chat{flex:1;overflow:auto;display:flex;flex-direction:column;gap:10px;min-height:320px}
-.msg{max-width:85%;padding:10px 12px;border-radius:12px;white-space:pre-wrap;line-height:1.5}
-.msg.user{align-self:flex-end;background:#7c5cff}
-.msg.assistant{align-self:flex-start;background:#232849}
-.row{display:flex;gap:8px} .row input{flex:1}
-.note{font-size:12px;color:#ffb86b;background:#2a2113;border:1px solid #5a431a;padding:10px;border-radius:10px}
-@media(max-width:760px){.wrap{grid-template-columns:1fr} aside{border-right:0}}
+.note{font-size:12px;color:#ffb86b;background:#2a2113;border:1px solid #5a431a;padding:10px;border-radius:10px;margin:10px 0}
+input,textarea{width:100%;padding:9px 10px;margin:6px 0;border-radius:8px;border:1px solid #33395e;background:#12152a;color:#fff}
+button{padding:8px 12px;border:0;border-radius:9px;background:#7c5cff;color:#fff;font-weight:700;cursor:pointer;margin:2px}
+button.ghost{background:#2a2f4d} button.danger{background:#c0392b} button.green{background:#1e7a4c}
+.flow{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0;font-size:13px;color:#aab0d6}
+.flow b{color:#fff}
+.board{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:12px;align-items:start}
+.col h3{margin:2px 0 8px;font-size:15px}
+.col .count{color:#aab0d6;font-weight:400;font-size:12px}
+.item{background:#12152a;border:1px solid #33395e;border-radius:10px;padding:10px;margin-bottom:10px}
+.item h4{margin:0 0 6px;font-size:14px}
+.item p{margin:4px 0;font-size:13px;line-height:1.5;white-space:pre-wrap}
+.item .lbl{font-size:11px;color:#9db4ff;text-transform:uppercase;letter-spacing:.04em}
+.item .src{font-size:12px;color:#aab0d6;word-break:break-all}
+.item .res{font-size:13px;background:#1b1f38;border:1px solid #2a2f4d;border-radius:8px;padding:8px}
+@media(max-width:860px){.board{grid-template-columns:1fr 1fr}}
+@media(max-width:560px){.board{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
 <div class="wrap">
-<aside>
-<h1>Muse Accounts Hub</h1>
-<p class="muted">Dashboard banyak akun + chat per akun, di Cloudflare.</p>
-<div class="note">⚠️ Ini bukan Muse-nya Meta. Jangan isi password Meta/Muse di sini. Kolom API hanya kalau kamu punya endpoint API sendiri.</div>
-<div id="list" style="margin-top:12px"></div>
-<div class="card" style="margin-top:14px">
-<h3 style="margin:0 0 6px">+ Tambah akun</h3>
-<input id="name" placeholder="Nama akun, contoh: Muse Utama">
-<input id="email" placeholder="Email (opsional)">
-<input id="label" placeholder="Label, contoh: Pribadi / Kerja">
-<input id="api_endpoint" placeholder="API endpoint (opsional, OpenAI-compatible)">
-<input id="api_key" placeholder="API key (opsional)" type="password">
-<input id="color" type="color" value="#7c5cff">
-<textarea id="notes" placeholder="Catatan"></textarea>
-<button id="add" style="width:100%">Simpan akun</button>
+<h1>Wadah Konten</h1>
+<p class="muted">Satu papan kerja bersama untuk 3 tahap: Riset → Bikin Konten → Upload.</p>
+<div class="flow"><span><b>1. Riset</b> taruh ide + brief pendek</span><span>→</span><span><b>2. Bikin Konten</b> ambil ide, taruh hasil jadi</span><span>→</span><span><b>3. Upload</b> ambil hasil jadi, upload</span><span>→</span><span><b>Selesai</b></span></div>
+<div class="note">⚠️ Ini wadah kerja bersama, bukan Muse-nya Meta. Akun Muse tidak login di sini dan tidak saling memicu otomatis — tiap akun membuka papan ini dari HP yang sama, mengambil kerja di tahapnya, lalu memindahkan ke tahap berikut. Brief sengaja pendek supaya hemat token.</div>
+
+<div class="card">
+<h3 style="margin:0 0 6px">+ Ide baru (dari Riset)</h3>
+<input id="title" placeholder="Judul ide / konten, contoh: 5 cara hemat token saat bikin video">
+<textarea id="brief" rows="3" maxlength="2000" placeholder="Brief singkat untuk tahap Bikin Konten — judul, poin penting, dan nada konten. Cukup ringkas saja, jangan tempel seluruh hasil riset."></textarea>
+<input id="source" placeholder="Sumber / link riset (opsional)">
+<button id="add" style="width:100%">Simpan ke tahap Riset</button>
 </div>
-</aside>
-<main>
-<div class="card"><strong id="title">Pilih akun di kiri</strong><div class="muted" id="subtitle">Riwayat chat tersimpan terpisah per akun di D1.</div></div>
-<div id="chat" class="card"></div>
-<div class="row"><input id="input" placeholder="Tulis pesan untuk akun yang aktif…" disabled><button id="send" disabled>Kirim</button></div>
-<div class="row"><button class="ghost" id="refresh">Muat ulang</button><button class="danger" id="del" disabled>Hapus akun aktif</button></div>
-</main>
+
+<div class="board" id="board"></div>
+<div style="margin-top:12px"><button class="ghost" id="refresh">Muat ulang papan</button></div>
 </div>
 <script>
-let accounts=[], active=null;
+const STAGES=[['riset','Riset'],['bikin','Bikin Konten'],['upload','Upload'],['selesai','Selesai']];
+const NEXT={riset:'bikin',bikin:'upload',upload:'selesai'};
+const NEXT_LABEL={riset:'→ Bikin Konten',bikin:'→ Upload',upload:'→ Selesai'};
+const PREV={bikin:'riset',upload:'bikin',selesai:'upload'};
+let items=[];
 const $=s=>document.querySelector(s);
+const esc=s=>(s||'').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 async function load(){
-  const r=await fetch('/api/accounts'); const j=await r.json();
-  accounts=j.accounts||[]; renderList();
-  if(!active && accounts[0]) select(accounts[0].id);
+  const r=await fetch('/api/items'); const j=await r.json();
+  items=j.items||[]; render();
 }
-function renderList(){
-  $('#list').innerHTML=accounts.map(a=>\`<div class="acc \${a.id===active?'active':''}" onclick="select('\${a.id}')"><div class="dot" style="background:\${a.color}">\${(a.name||'?')[0].toUpperCase()}</div><div><b>\${a.name}</b><br><span class="muted">\${a.email||''} \${a.label?'· '+a.label:''}</span></div></div>\`).join('')||'<p class="muted">Belum ada akun.</p>';
+function render(){
+  $('#board').innerHTML=STAGES.map(([key,label])=>{
+    const list=items.filter(i=>i.stage===key);
+    return \`<div class="col card"><h3>\${label} <span class="count">(\${list.length})</span></h3>\`+
+    (list.map(it=>\`<div class="item"><h4>\${esc(it.title)}</h4>
+      \${it.brief?\`<div class="lbl">Brief</div><p>\${esc(it.brief)}</p>\`:''}
+      \${it.source?\`<div class="lbl">Sumber</div><p class="src">\${esc(it.source)}</p>\`:''}
+      \${it.result?\`<div class="lbl">Hasil</div><p class="res">\${esc(it.result)}</p>\`:''}
+      <textarea id="res-\${it.id}" rows="2" placeholder="Tulis hasil / link hasil jadi di sini…">\${esc(it.result||'')}</textarea>
+      <div><button class="green" onclick="saveResult('\${it.id}')">Simpan hasil</button></div>
+      <div>\${PREV[it.stage]?\`<button class="ghost" onclick="move('\${it.id}','\${PREV[it.stage]}')">← Kembali</button>\`:''}
+      \${NEXT[it.stage]?\`<button onclick="move('\${it.id}','\${NEXT[it.stage]}')">\${NEXT_LABEL[it.stage]}</button>\`:''}
+      <button class="danger" onclick="del('\${it.id}')">Hapus</button></div>
+    </div>\`).join('')||'<p class="muted">Belum ada.</p>')+\`</div>\`;
+  }).join('');
 }
-async function select(id){
-  active=id; renderList();
-  const a=accounts.find(x=>x.id===id); if(!a) return;
-  $('#title').textContent=a.name; $('#subtitle').textContent=(a.email||'')+(a.label?' · '+a.label:'');
-  $('#input').disabled=false; $('#send').disabled=false; $('#del').disabled=false;
-  const r=await fetch(\`/api/accounts/\${id}/messages\`); const j=await r.json();
-  $('#chat').innerHTML=(j.messages||[]).map(m=>\`<div class="msg \${m.role}">\${m.content.replace(/</g,'&lt;')}</div>\`).join('')||'<p class="muted">Belum ada chat untuk akun ini.</p>';
-  $('#chat').scrollTop=99999;
-}
-window.select=select;
-$('#add').onclick=async()=>{
-  const body={name:$('#name').value.trim(),email:$('#email').value.trim(),label:$('#label').value.trim(),api_endpoint:$('#api_endpoint').value.trim(),api_key:$('#api_key').value.trim(),color:$('#color').value,notes:$('#notes').value.trim()};
-  if(!body.name) return alert('Nama wajib diisi');
-  const r=await fetch('/api/accounts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-  const j=await r.json(); if(!r.ok) return alert(j.error||'Gagal');
-  ['name','email','label','api_endpoint','api_key','notes'].forEach(i=>document.getElementById(i).value='');
-  await load(); select(j.account.id);
+window.move=async(id,stage)=>{ await fetch(\`/api/items/\${id}\`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({stage})}); await load(); };
+window.del=async(id)=>{ if(!confirm('Hapus item ini dari papan?')) return; await fetch(\`/api/items/\${id}\`,{method:'DELETE'}); await load(); };
+window.saveResult=async(id)=>{
+  const v=document.getElementById('res-'+id).value.trim();
+  await fetch(\`/api/items/\${id}\`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({result:v})});
+  await load(); alert('Hasil tersimpan.');
 };
-async function send(){
-  const v=$('#input').value.trim(); if(!v||!active) return;
-  $('#input').value=''; $('#chat').innerHTML+=\`<div class="msg user">\${v.replace(/</g,'&lt;')}</div>\`;
-  const r=await fetch(\`/api/accounts/\${active}/chat\`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:v})});
-  const j=await r.json(); $('#chat').innerHTML+=\`<div class="msg assistant">\${(j.reply||j.error||'Gagal').replace(/</g,'&lt;')}</div>\`;
-  $('#chat').scrollTop=99999;
-}
-$('#send').onclick=send;
-$('#input').onkeydown=e=>{if(e.key==='Enter') send()};
+$('#add').onclick=async()=>{
+  const body={title:$('#title').value.trim(),brief:$('#brief').value.trim(),source:$('#source').value.trim()};
+  if(!body.title) return alert('Judul wajib diisi');
+  const r=await fetch('/api/items',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const j=await r.json(); if(!r.ok) return alert(j.error||'Gagal');
+  $('#title').value=''; $('#brief').value=''; $('#source').value='';
+  await load();
+};
 $('#refresh').onclick=load;
-$('#del').onclick=async()=>{ if(!active) return; if(!confirm('Hapus akun ini beserta riwayat chatnya?')) return; await fetch(\`/api/accounts/\${active}\`,{method:'DELETE'}); active=null; $('#chat').innerHTML=''; await load(); };
 load();
 </script>
 </body>
@@ -131,6 +133,56 @@ async function handleApi(request, env) {
   const method = request.method;
 
   if (!env.DB) return json({ error: "D1 belum terhubung. Cek wrangler.toml." }, 500);
+
+  // ---- Wadah pipeline ----
+  // GET /api/items
+  if (parts[1] === "items" && parts.length === 2 && method === "GET") {
+    const { results } = await env.DB.prepare(
+      "SELECT id, title, brief, source, result, stage, created_at, updated_at FROM items ORDER BY updated_at DESC LIMIT 200"
+    ).all();
+    return json({ items: results || [] });
+  }
+
+  // POST /api/items  { title, brief, source }
+  if (parts[1] === "items" && parts.length === 2 && method === "POST") {
+    const b = await request.json().catch(() => ({}));
+    const title = (b.title || "").trim();
+    if (!title) return json({ error: "Judul ide wajib diisi." }, 400);
+    const now = Date.now();
+    const row = {
+      id: id(), title, brief: (b.brief || "").trim().slice(0, 2000),
+      source: (b.source || "").trim().slice(0, 500),
+      result: "", stage: "riset", created_at: now, updated_at: now,
+    };
+    await env.DB.prepare(
+      "INSERT INTO items (id,title,brief,source,result,stage,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)"
+    ).bind(row.id, row.title, row.brief, row.source, row.result, row.stage, row.created_at, row.updated_at).run();
+    return json({ item: row }, 201);
+  }
+
+  // PATCH /api/items/:id  { stage, brief, result, title, source }
+  if (parts[1] === "items" && parts.length === 3 && method === "PATCH") {
+    const b = await request.json().catch(() => ({}));
+    const cur = await env.DB.prepare("SELECT * FROM items WHERE id = ?").bind(parts[2]).first();
+    if (!cur) return json({ error: "Item tidak ditemukan." }, 404);
+    const next = {
+      title: (b.title ?? cur.title).toString().trim() || cur.title,
+      brief: (b.brief ?? cur.brief).toString().slice(0, 2000),
+      source: (b.source ?? cur.source).toString().slice(0, 500),
+      result: (b.result ?? cur.result).toString().slice(0, 4000),
+      stage: STAGES.includes(b.stage) ? b.stage : cur.stage,
+    };
+    await env.DB.prepare(
+      "UPDATE items SET title=?, brief=?, source=?, result=?, stage=?, updated_at=? WHERE id=?"
+    ).bind(next.title, next.brief, next.source, next.result, next.stage, Date.now(), parts[2]).run();
+    return json({ item: { ...cur, ...next } });
+  }
+
+  // DELETE /api/items/:id
+  if (parts[1] === "items" && parts.length === 3 && method === "DELETE") {
+    await env.DB.prepare("DELETE FROM items WHERE id = ?").bind(parts[2]).run();
+    return json({ ok: true });
+  }
 
   // GET /api/accounts
   if (parts[1] === "accounts" && parts.length === 2 && method === "GET") {
@@ -242,8 +294,6 @@ export default {
     const url = new URL(request.url);
     if (url.pathname.startsWith("/api/")) return handleApi(request, env);
     // Selain /api/*, sajikan frontend yang sudah disisipkan di file ini.
-    // Versi single-file ini khusus buat deploy lewat dashboard di HP:
-    // tidak butuh folder public / Static Assets.
     if (url.pathname === "/" || url.pathname === "/index.html") {
       return new Response(HTML, { headers: { "Content-Type": "text/html; charset=utf-8" } });
     }

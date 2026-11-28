@@ -1,5 +1,6 @@
 -- Jalankan sekali setelah D1 dibuat:
 -- npx wrangler d1 execute muse-accounts-db --file=./schema.sql
+-- Aman dijalankan ulang: semua CREATE memakai IF NOT EXISTS.
 
 CREATE TABLE IF NOT EXISTS accounts (
   id TEXT PRIMARY KEY,
@@ -24,3 +25,20 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 
 CREATE INDEX IF NOT EXISTS idx_messages_account ON messages(account_id, created_at);
+
+-- Wadah pipeline konten: satu item = satu konten yang mengalir
+-- Riset -> Bikin Konten -> Upload -> Selesai.
+-- brief sengaja PENDEK (ringkasan handoff), supaya akun tahap berikut
+-- tidak perlu membaca seluruh percakapan riset: hemat token.
+CREATE TABLE IF NOT EXISTS items (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  brief TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT '',
+  result TEXT NOT NULL DEFAULT '',
+  stage TEXT NOT NULL DEFAULT 'riset', -- 'riset' | 'bikin' | 'upload' | 'selesai'
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_items_stage ON items(stage, updated_at);
