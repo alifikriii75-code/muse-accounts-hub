@@ -1,18 +1,22 @@
 /**
- * Muse Accounts Hub — Cloudflare Worker + D1 + Workers AI
+ * Wadah Konten — Cloudflare Worker + D1 (+ Workers AI untuk draf kasar)
  *
  * Batas jujur:
- * - Ini BUKAN Muse itu sendiri. Muse adalah layanan Meta, tidak ada API
- *   publik resmi untuk login sebagai akun Muse dan chat lewat Worker.
- * - Yang aplikasi ini lakukan:
- *   1. Dashboard untuk banyak profil akun (nama, email, label, catatan).
- *   2. Riwayat chat TERPISAH per akun, disimpan di D1.
- *   3. Chat per akun lewat salah satu dari dua jalur:
- *      a. Kalau akun punya api_endpoint + api_key (endpoint yang
- *         kompatibel OpenAI /chat/completions), Worker meneruskan ke sana.
- *      b. Kalau tidak, pakai Workers AI (Llama) sebagai mesin chatnya.
+ * - Ini BUKAN Muse itu sendiri dan TIDAK login ke akun Muse Meta.
+ *   Muse adalah layanan Meta, tidak ada API publik resmi untuk login
+ *   sebagai akun Muse dan chat lewat Worker.
+ * - Yang aplikasi ini lakukan: satu papan kerja bersama (wadah) untuk
+ *   tiga tahap — Riset -> Bikin Konten -> Upload -> Selesai.
+ *   Akun Riset menulis ide + brief PENDEK, akun Bikin Konten mengambil
+ *   ide itu dan menaruh hasilnya, akun Upload mengambil hasil jadi itu.
+ *   Brief sengaja pendek supaya tahap berikut hemat token: tidak perlu
+ *   membaca seluruh percakapan riset.
+ * - Chat Llama lama (per akun) tetap tersedia lewat /api/accounts/:id/chat
+ *   sebagai draf kasar gratis, tapi BUKAN Muse.
  * - JANGAN isi password Meta/Muse ke kolom api_key.
  */
+
+const STAGES = ["riset", "bikin", "upload", "selesai"];
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -31,6 +35,56 @@ async function handleApi(request, env) {
   const method = request.method;
 
   if (!env.DB) return json({ error: "D1 belum terhubung. Cek wrangler.toml." }, 500);
+
+  // ---- Wadah pipeline ----
+  // GET /api/items
+  if (parts[1] === "items" && parts.length === 2 && method === "GET") {
+    const { results } = await env.DB.prepare(
+      "SELECT id, title, brief, source, result, stage, created_at, updated_at FROM items ORDER BY updated_at DESC LIMIT 200"
+    ).all();
+    return json({ items: results || [] });
+  }
+
+  // POST /api/items  { title, brief, source }
+  if (parts[1] === "items" && parts.length === 2 && method === "POST") {
+    const b = await request.json().catch(() => ({}));
+    const title = (b.title || "").trim();
+    if (!title) return json({ error: "Judul ide wajib diisi." }, 400);
+    const now = Date.now();
+    const row = {
+      id: id(), title, brief: (b.brief || "").trim().slice(0, 2000),
+      source: (b.source || "").trim().slice(0, 500),
+      result: "", stage: "riset", created_at: now, updated_at: now,
+    };
+    await env.DB.prepare(
+      "INSERT INTO items (id,title,brief,source,result,stage,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)"
+    ).bind(row.id, row.title, row.brief, row.source, row.result, row.stage, row.created_at, row.updated_at).run();
+    return json({ item: row }, 201);
+  }
+
+  // PATCH /api/items/:id  { stage, brief, result, title, source }
+  if (parts[1] === "items" && parts.length === 3 && method === "PATCH") {
+    const b = await request.json().catch(() => ({}));
+    const cur = await env.DB.prepare("SELECT * FROM items WHERE id = ?").bind(parts[2]).first();
+    if (!cur) return json({ error: "Item tidak ditemukan." }, 404);
+    const next = {
+      title: (b.title ?? cur.title).toString().trim() || cur.title,
+      brief: (b.brief ?? cur.brief).toString().slice(0, 2000),
+      source: (b.source ?? cur.source).toString().slice(0, 500),
+      result: (b.result ?? cur.result).toString().slice(0, 4000),
+      stage: STAGES.includes(b.stage) ? b.stage : cur.stage,
+    };
+    await env.DB.prepare(
+      "UPDATE items SET title=?, brief=?, source=?, result=?, stage=?, updated_at=? WHERE id=?"
+    ).bind(next.title, next.brief, next.source, next.result, next.stage, Date.now(), parts[2]).run();
+    return json({ item: { ...cur, ...next } });
+  }
+
+  // DELETE /api/items/:id
+  if (parts[1] === "items" && parts.length === 3 && method === "DELETE") {
+    await env.DB.prepare("DELETE FROM items WHERE id = ?").bind(parts[2]).run();
+    return json({ ok: true });
+  }
 
   // GET /api/accounts
   if (parts[1] === "accounts" && parts.length === 2 && method === "GET") {
