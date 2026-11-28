@@ -1,0 +1,25 @@
+name = "muse-accounts-hub"
+compatibility_date = "2025-01-01"
+main = "src/index.js"
+
+# Frontend statis di ./public, API di src/index.js
+assets = { directory = "./public" }
+
+# Workers AI - untuk chat per akun kalau akun itu tidak punya endpoint sendiri
+# Aktif otomatis saat deploy di Cloudflare. Kalau belum aktif, chat akan
+# memberi pesan error yang jelas, bukan diam-diam gagal.
+[ai]
+binding = "AI"
+
+# D1 - ganti database_id setelah `npx wrangler d1 create muse-accounts-db`
+[[d1_databases]]
+binding = "DB"
+database_name = "muse-accounts-db"
+database_id = "4f0eeeec-86ad-419a-8c9f-293863620ce3"
+
+# Keamanan (WAJIB sebelum dipakai ramai-ramai):
+# 1. Jangan simpan password Meta / Muse di sini. Kolom api_key hanya untuk
+#    API key / token kalau kamu memang punya endpoint API sendiri.
+# 2. Pasang Cloudflare Access di depan Worker ini, atau setidaknya
+#    variabel APP_PASSWORD dan cek di Worker (lihat src/index.js).
+# 3. Untuk produksi, enkripsi api_key sebelum disimpan ke D1.
